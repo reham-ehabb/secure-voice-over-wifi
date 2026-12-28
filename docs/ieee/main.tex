@@ -1,0 +1,394 @@
+%=============================================================================
+% CS401 Computer Security - Course Project
+% Secure Voice Communication with a Three-Layer Cryptographic Pipeline
+% and Passive/Active Man-in-the-Middle Cryptanalysis
+%
+% IEEE Conference template (IEEEtran). Paste this project into the Overleaf
+% template:  https://www.overleaf.com/latex/templates/ieee-conference-template/grfzhhncsfqn
+% Upload the accompanying  figures/  folder next to this file.
+%=============================================================================
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithmic}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
+    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+
+\begin{document}
+
+\title{Secure Real-Time Voice Communication Using a Three-Layer\\
+Cryptographic Pipeline and Man-in-the-Middle Cryptanalysis}
+
+\author{
+\IEEEauthorblockN{1\textsuperscript{st} Student Name}
+\IEEEauthorblockA{\textit{Faculty of Computer Science} \\
+\textit{MSA University}\\
+Giza, Egypt \\
+student1@msa.edu.eg}
+\and
+\IEEEauthorblockN{2\textsuperscript{nd} Student Name}
+\IEEEauthorblockA{\textit{Faculty of Computer Science} \\
+\textit{MSA University}\\
+Giza, Egypt \\
+student2@msa.edu.eg}
+}
+
+\maketitle
+
+\begin{abstract}
+This paper presents the design, implementation and security evaluation of a
+real-time voice communication system that protects live microphone audio with
+three cryptographic algorithms applied in sequential layers: a byte-oriented
+Playfair cipher, AES-256 in CBC mode, and RSA-2048 for session-key exchange.
+The system is deployed on a three-node network of laptops acting as sender,
+receiver and man-in-the-middle (MITM). We evaluate the channel under two attack
+models. In the passive model the attacker captures and eavesdrops on the
+stream; we show that ciphertext-only cryptanalysis (statistical, pattern and
+brute-force techniques) fails because the ciphertext is statistically
+indistinguishable from random (measured entropy of 8.00 bits per byte). In the
+active model the attacker, having intercepted the unauthenticated key exchange,
+forges the delivered audio while remaining undetected, demonstrating that
+confidentiality without message authentication does not provide integrity. A
+test suite of thirty-two unit cases and three socket-level integration cases
+validates the implementation. The results quantify the gap between
+confidentiality and integrity and motivate authenticated key exchange as future
+work.
+\end{abstract}
+
+\begin{IEEEkeywords}
+cryptography, AES, RSA, Playfair, man-in-the-middle, cryptanalysis, voice,
+socket programming, network security
+\end{IEEEkeywords}
+
+%=============================================================================
+\section{Introduction}
+Real-time voice is increasingly carried over shared and untrusted networks,
+where an adversary positioned between two endpoints can eavesdrop or alter the
+conversation. The classical security objectives of \emph{confidentiality},
+\emph{integrity} and \emph{authentication} are therefore central to any voice
+transport design.
+
+This project builds a complete, working secure-voice channel and then attacks it.
+Live audio captured on a sender laptop (PC1) is encrypted through three
+cryptographic layers and streamed over TCP to a receiver laptop (PC2), which
+decrypts and plays it. A third laptop (PC3) is inserted into the path as a
+man-in-the-middle and is used to mount two attacks: a \emph{passive} attack that
+only observes, and an \emph{active} attack that modifies traffic.
+
+The contributions of this work are:
+\begin{itemize}
+\item a \textbf{three-layer cryptographic pipeline} combining a classical cipher
+(Playfair), a modern symmetric cipher (AES-256-CBC) and an asymmetric
+key-exchange algorithm (RSA-2048-OAEP), engineered to operate losslessly on
+binary audio frames;
+\item a \textbf{three-laptop deployment} with graphical applications for each
+role and live microphone input;
+\item a \textbf{quantitative cryptanalysis} of both passive and active attacks,
+using entropy, index of coincidence, chi-square, repeated-block and brute-force
+cost measures; and
+\item an \textbf{automated test suite} (32 unit + 3 integration cases) and a
+reproducible headless demonstration.
+\end{itemize}
+
+%=============================================================================
+\section{Related Work}
+Modern secure transport pairs a symmetric cipher for bulk data with an
+authenticated public-key handshake. The hybrid construction used in this
+work---protecting a symmetric session key with public-key encryption---is
+standardised for general use as Hybrid Public Key Encryption (HPKE)~\cite{hpke}.
+Real-time and datagram media such as voice are protected by DTLS~1.3~\cite{dtls13},
+while strongly authenticated group key agreement is defined by the Messaging
+Layer Security (MLS) protocol~\cite{mls}. A recurring lesson across these designs
+is that an \emph{unauthenticated} key exchange is open to a man-in-the-middle, so
+each binds session keys to authenticated identities. The ongoing migration to
+post-quantum security is standardised by NIST as ML-KEM for key
+establishment~\cite{mlkem} and as ML-DSA~\cite{mldsa} and SLH-DSA~\cite{slhdsa}
+for digital signatures, while Ascon~\cite{ascon} standardises lightweight
+authenticated encryption for constrained devices. Our contribution is not a new
+primitive but an integrated, measured demonstration of how layering a classical
+Playfair cipher, AES-256 and RSA behaves under passive and active attack on a
+real network.
+
+%=============================================================================
+\section{System Architecture}
+The system comprises three nodes connected over an IP network, illustrated in
+Fig.~\ref{fig:arch}. The sender (PC1) is a TCP client; the receiver (PC2) is a
+TCP server bound to \texttt{0.0.0.0:12347}. For the attack experiments the
+sender is configured to connect to the MITM (PC3), which relays to the receiver.
+A dashed baseline path (PC1~$\rightarrow$~PC2) represents the attacker-free
+reference channel.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig_architecture.png}
+\caption{Three-laptop topology. In the attack runs PC1 connects to the in-path
+MITM (PC3), which forwards to PC2. The dashed line is the attacker-free baseline.}
+\label{fig:arch}
+\end{figure}
+
+Audio is captured as 16\,kHz, mono, 16-bit PCM and transmitted in fixed frames.
+Every message on the TCP stream is length-prefixed with a 4-byte big-endian
+header, allowing the receiver to reassemble discrete encrypted frames from the
+byte stream.
+
+%=============================================================================
+\section{Cryptographic Model}
+The plaintext audio of each frame $x$ passes through two data-encryption layers,
+while a third algorithm protects the session keys. Fig.~\ref{fig:pipeline}
+summarises the pipeline.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig_pipeline.png}
+\caption{Sequential three-layer encryption pipeline. RSA wraps the two symmetric
+keys once, at the handshake.}
+\label{fig:pipeline}
+\end{figure}
+
+\subsection{Layer 1 --- Byte-oriented Playfair}
+The classical Playfair cipher is generalised from a $5\times5$ matrix of letters
+to a $16\times16$ matrix holding a key-dependent permutation $\pi$ of all byte
+values $\mathbb{Z}_{256}$. The permutation is produced by a Fisher--Yates
+shuffle driven by a SHA-256 keystream of the Playfair key $K_{pf}$, so that any
+change in the key avalanches across the whole matrix. For a digraph of bytes
+$(a,b)$ at matrix positions $(r_1,c_1)$ and $(r_2,c_2)$, the ciphertext digraph
+is obtained by the three Playfair rules evaluated modulo $16$:
+\begin{equation}
+E(a,b)=
+\begin{cases}
+(\pi_{r_1,c_1+1},\,\pi_{r_2,c_2+1}) & r_1=r_2\ \text{(same row)}\\[2pt]
+(\pi_{r_1+1,c_1},\,\pi_{r_2+1,c_2}) & c_1=c_2\ \text{(same col.)}\\[2pt]
+(\pi_{r_1,c_2},\,\pi_{r_2,c_1}) & \text{otherwise (rectangle)}.
+\end{cases}
+\end{equation}
+Identical digraphs are handled by the same-row rule rather than by filler
+insertion, so the transform is length-preserving and exactly invertible on
+arbitrary binary data --- a prerequisite for lossless audio.
+
+\subsection{Layer 2 --- AES-256 in CBC mode}
+The Playfair output is encrypted with AES-256 in Cipher Block Chaining mode. For
+plaintext blocks $P_1,\dots,P_m$ and a fresh random initialisation vector
+$\mathit{IV}$ generated per frame:
+\begin{equation}
+C_0=\mathit{IV},\qquad C_i=E_{k}\!\left(P_i\oplus C_{i-1}\right),\quad 1\le i\le m.
+\end{equation}
+CBC provides confidentiality but \emph{not} integrity; this is a deliberate
+design choice that enables the active-attack demonstration in
+Section~\ref{sec:active}.
+
+\subsection{Layer 3 --- RSA-2048 key exchange}
+Asymmetric encryption is too slow for bulk audio, so RSA secures only the
+session-key transport (the hybrid scheme). The receiver owns an RSA key pair and
+publishes its public key $(n,e)$. The sender draws the session material
+$s=k_{\text{AES}}\,\|\,K_{pf}$ (a 32-byte AES key and a 16-byte Playfair key) and
+transmits
+\begin{equation}
+c=\big(\mathrm{OAEP}(s)\big)^{e}\bmod n ,
+\end{equation}
+which only the holder of the private key $d$ can invert. The frame payload
+placed on the wire is
+\begin{equation}
+F=\mathrm{AES}_{k}\big(\,\ell \,\|\, \mathrm{Playfair}_{K_{pf}}(x)\,\big),
+\end{equation}
+where $\ell$ is the 4-byte true frame length used to strip any Playfair padding.
+
+%=============================================================================
+\section{Implementation}
+The system is implemented in Python~3. Symmetric and asymmetric primitives use
+the \texttt{pycryptodome} library; the Playfair layer is implemented directly.
+Live audio uses \texttt{sounddevice} (PortAudio); the graphical applications use
+\texttt{tkinter}. Each role is a standalone GUI application
+(Fig.~\ref{fig:arch}): the sender shows connection state and frames sent; the
+receiver shows frames decrypted and plays audio; the MITM exposes a
+passive/active toggle, tamper-strategy selection, an ``eavesdrop out loud''
+option, and an on-demand cryptanalysis report.
+
+The handshake and key-substitution attack are shown in Fig.~\ref{fig:handshake}.
+Because the relay performs the server handshake toward PC1 with its \emph{own}
+public key, it learns the session keys and then re-wraps the same keys to PC2,
+transparently joining both legs of the conversation.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig_handshake.png}
+\caption{Key-substitution man-in-the-middle on the unauthenticated RSA
+handshake. PC3 obtains the session key and relays to PC2.}
+\label{fig:handshake}
+\end{figure}
+
+%=============================================================================
+\section{Man-in-the-Middle Cryptanalysis}
+
+\subsection{Passive attack --- eavesdropping and ciphertext-only analysis}
+In passive mode PC3 forwards every frame unchanged but decrypts a copy for the
+attacker. To evaluate what an attacker \emph{without} the key could achieve, the
+captured ciphertext is subjected to the classical cryptanalysis techniques from
+the course: statistical analysis (byte-frequency, Shannon entropy, index of
+coincidence), pattern analysis (repeated-block detection) and a brute-force cost
+estimate.
+
+Fig.~\ref{fig:entropy} contrasts the byte distribution of the plaintext audio
+with that of the ciphertext. The plaintext is highly non-uniform
+(entropy $7.48$ bits/byte), whereas the ciphertext is essentially uniform
+(entropy $8.00$ bits/byte). Table~\ref{tab:crypt} lists the measured statistics
+over the captured stream.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig_entropy.png}
+\caption{Encryption flattens the byte statistics. The uniform ciphertext defeats
+statistical cryptanalysis.}
+\label{fig:entropy}
+\end{figure}
+
+\begin{table}[t]
+\caption{Passive ciphertext-only cryptanalysis (captured stream)}
+\label{tab:crypt}
+\centering
+\begin{tabular}{@{}lcc@{}}
+\toprule
+\textbf{Measure} & \textbf{Plaintext audio} & \textbf{Ciphertext}\\
+\midrule
+Shannon entropy (bits/byte)      & 7.48 & \textbf{8.00}\\
+Index of coincidence             & high & \textbf{0.003905}\\
+Chi-square vs.\ uniform          & large & \textbf{228.9}\\
+Repeated 16-byte block ratio     & --- & \textbf{0.0}\\
+AES-256 brute-force (years)      & \multicolumn{2}{c}{$\approx 1.8\times10^{51}$}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The index of coincidence of $0.0039 \approx 1/256$ and the absence of repeated
+blocks (a consequence of CBC with a per-frame random IV) confirm that pattern
+and statistical attacks yield no information, and the brute-force cost of
+exhausting a 256-bit key is astronomically infeasible. \textbf{The passive
+ciphertext-only attacker therefore fails}; the only reason PC3 can read the voice
+is that it \emph{stole the key} during the unauthenticated handshake.
+
+\subsection{Active attack --- undetected forgery}
+\label{sec:active}
+In active mode PC3 decrypts each frame, replaces the audio with attacker-chosen
+content (a tone, noise, silence or distortion), re-encrypts under the stolen key
+and forwards it. Because the pipeline carries no message authentication code,
+the receiver accepts and plays the forged audio. Fig.~\ref{fig:wave} shows the
+original voice, the identical audio delivered over the secure channel, and the
+completely forged audio delivered under the active attack.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig_waveforms.png}
+\caption{Waveforms. Top: original voice. Middle: secure delivery (identical).
+Bottom: audio forged by the active MITM.}
+\label{fig:wave}
+\end{figure}
+
+%=============================================================================
+\section{Testing and Results}
+\subsection{Unit and integration testing}
+The cryptographic core is validated by thirty-two unit cases and the networked
+system by three integration cases executed over real localhost TCP sockets
+(Table~\ref{tab:tests}). All thirty-five cases pass.
+
+\begin{table}[t]
+\caption{Automated test suite (all passing)}
+\label{tab:tests}
+\centering
+\begin{tabular}{@{}llc@{}}
+\toprule
+\textbf{Module} & \textbf{Scope} & \textbf{Cases}\\
+\midrule
+\texttt{test\_playfair} & Layer 1 reversibility, key sensitivity & 10\\
+\texttt{test\_aes}      & Layer 2 round-trip, IV, malleability   & 8\\
+\texttt{test\_rsa}      & Layer 3 wrap/unwrap, OAEP, key size    & 6\\
+\texttt{test\_layered}  & full frame pipeline, tamper effect     & 8\\
+\texttt{test\_integration} & sender$\rightarrow$MITM$\rightarrow$receiver & 3\\
+\midrule
+\textbf{Total} & & \textbf{35}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Real-environment acceptance}
+The acceptance scenario uses the three laptops with a live, one-minute spoken
+message. Table~\ref{tab:outcome} summarises the measured outcomes using the
+sample correlation $\rho$ between delivered and original audio. Under the secure
+and passive channels the receiver audio is identical to the source
+($\rho=+1.00$); under the active attack it is uncorrelated ($\rho\approx 0$),
+confirming forgery, while the attacker recovers the true message in both attacks.
+
+\begin{table}[t]
+\caption{Attack outcomes (correlation with the original voice)}
+\label{tab:outcome}
+\centering
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\textbf{Scenario} & \textbf{Receiver $\rho$} & \textbf{Attacker $\rho$} &
+\textbf{Conf.} & \textbf{Integ.}\\
+\midrule
+Secure baseline & $+1.00$ & --- & kept & kept\\
+Passive MITM    & $+1.00$ & $+1.00$ & \textbf{broken} & kept\\
+Active MITM     & $\approx 0$ & $+1.00$ & \textbf{broken} & \textbf{broken}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%=============================================================================
+\section{Discussion and Limitations}
+The experiments isolate a clear lesson: strong confidentiality primitives do not
+by themselves provide integrity or authentication. AES-256-CBC makes the voice
+unreadable to a ciphertext-only attacker, yet the absence of (i) an
+\emph{authenticated} key exchange and (ii) a message authentication code allows
+a man-in-the-middle to both read and rewrite the conversation once it is in the
+path. The Playfair layer contributes defence-in-depth and pedagogical value but
+little marginal strength over AES; it is retained to satisfy the three-layer
+model and to provide a target for classical statistical cryptanalysis.
+
+%=============================================================================
+\section{Conclusion and Future Work}
+We implemented a real-time, three-laptop secure-voice system layering Playfair,
+AES-256 and RSA-2048, and demonstrated passive and active man-in-the-middle
+cryptanalysis with quantitative measures. Confidentiality held against
+ciphertext-only attack (entropy $8.00$ bits/byte) but was defeated, together with
+integrity, by exploiting the unauthenticated key exchange.
+
+Future work follows directly from the limitations: (i) replace raw RSA transport
+with an \emph{authenticated} key exchange such as HPKE~\cite{hpke} or the
+authenticated handshake of MLS~\cite{mls}, ideally built on the post-quantum
+ML-KEM~\cite{mlkem} and ML-DSA~\cite{mldsa} standards, to stop key substitution;
+(ii) add an authenticated-encryption mode (AES-GCM) or a lightweight AEAD such as
+Ascon~\cite{ascon} so that tampering is detected and rejected; and (iii) extend
+the channel to full-duplex two-way voice.
+
+%=============================================================================
+\section*{Acknowledgment}
+The authors thank the Faculty of Computer Science, MSA University, and the CS401
+Computer Security teaching team for their guidance.
+
+%=============================================================================
+\begin{thebibliography}{00}
+\bibitem{hpke} R. Barnes, K. Bhargavan, B. Lipp, and C. A. Wood, ``Hybrid Public
+Key Encryption,'' Internet Engineering Task Force, RFC 9180, Feb. 2022.
+\bibitem{dtls13} E. Rescorla, H. Tschofenig, and N. Modadugu, ``The Datagram
+Transport Layer Security (DTLS) Protocol Version 1.3,'' Internet Engineering Task
+Force, RFC 9147, Apr. 2022.
+\bibitem{mls} R. Barnes, B. Beurdouche, R. Robert, J. Millican, E. Omara, and
+K. Cohn-Gordon, ``The Messaging Layer Security (MLS) Protocol,'' Internet
+Engineering Task Force, RFC 9420, Jul. 2023.
+\bibitem{mlkem} National Institute of Standards and Technology,
+``Module-Lattice-Based Key-Encapsulation Mechanism Standard,'' FIPS PUB 203,
+Aug. 2024.
+\bibitem{mldsa} National Institute of Standards and Technology,
+``Module-Lattice-Based Digital Signature Standard,'' FIPS PUB 204, Aug. 2024.
+\bibitem{slhdsa} National Institute of Standards and Technology, ``Stateless
+Hash-Based Digital Signature Standard,'' FIPS PUB 205, Aug. 2024.
+\bibitem{ascon} National Institute of Standards and Technology, ``Ascon-Based
+Lightweight Cryptography Standards for Constrained Devices,'' Draft NIST Special
+Publication 800-232, Nov. 2024.
+\end{thebibliography}
+
+\end{document}

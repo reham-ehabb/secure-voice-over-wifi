@@ -1,0 +1,21 @@
+# Wi-Fi dictionary for the MITM attack (one candidate password per line).
+# The attack only succeeds if the real password is in this list, so for the
+# demo set a WEAK password on the hotspot and make sure it appears below.
+# >>> ADD YOUR DEMO HOTSPOT PASSWORD HERE <<<
+12345678
+00000000
+password
+12345678
+123456789
+1234567890
+qwerty123
+password1
+admin123
+letmein123
+11111111
+iloveyou
+cs401demo
+changeme
+wifipassword
+internet
+abcd1234

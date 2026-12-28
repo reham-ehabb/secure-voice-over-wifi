@@ -1,0 +1,10 @@
+# CS401 Secure Voice (RSA-only) - Python dependencies
+# Install on each laptop (PC1 sender, PC2 receiver, PC3 attacker) with:
+#     python -m pip install -r requirements.txt
+#
+# tkinter ships with the standard CPython installer (no pip install needed).
+# RSA is implemented in pure Python with a deliberately weak key (for the
+# cryptanalysis demo), so no third-party crypto library is required.
+
+sounddevice>=0.4.6      # live microphone capture + playback (bundles PortAudio)
+numpy>=1.24             # audio sample buffers / playback
